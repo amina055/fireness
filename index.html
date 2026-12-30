@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fireness</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#0f131a">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+body{margin:0;background:#0f131a;color:#e8edf3;font:14px system-ui,sans-serif}
+main{padding:10px;max-width:600px;margin:auto}
+.row{display:flex;gap:8px;align-items:center;margin:8px 0}
+.card{background:#161c25;border:2px solid #222b37;border-radius:14px;padding:10px;flex:1}
+button{background:#161c25;color:#e8edf3;border:1px solid #2d3848;border-radius:10px;padding:11px;flex:1;font:inherit}
+#map{height:42vh;border-radius:14px}
+#title{font-size:26px;font-weight:700;color:#34d399}
+.burn{border-color:#ff5a5f;animation:p 1s infinite}
+@keyframes p{50%{background:#5c1a1d}}
+#menu{display:flex;gap:4px;flex:1}#menu[hidden]{display:none}#menu button{padding:7px 2px;font-size:12px}#gear{flex:0 0 44px;font-size:22px;padding:6px}
+a{color:#60a5fa}small{color:#8793a3}
+.fire{font-size:40px;animation:f .4s infinite alternate}
+@keyframes f{to{transform:scale(1.2)}}
+.pin{width:18px;height:18px;border-radius:50%;border:3px solid #fff}
+#wires{display:none;text-align:center}
+</style></head><body><main>
+<div class="row"><b style="font-size:20px;flex:1">🔥 Fireness</b><small id="bt">Not connected</small></div>
+<div class="row"><button id="con">Connect Sensor01</button></div>
+<div class="row"><div class="card">Online<br><b id="on">0/1</b></div><div class="card">Alarms<br><b id="al">0</b></div></div>
+<div class="card" id="alert"><div id="title">All clear</div><div id="sub">No trap has fired</div><div id="pos"></div><a id="link" target="_blank"></a></div>
+<div class="card" id="wires"><svg viewBox="0 0 300 70" width="100%">
+<g id="red"><path d="M10 35H110" stroke="#ff5a5f" stroke-width="12"/><path d="M110 35h25" stroke="#d9883f" stroke-width="5"/></g>
+<g id="blue"><path d="M290 35H190" stroke="#3b82f6" stroke-width="12"/><path d="M190 35h-25" stroke="#d9883f" stroke-width="5"/></g>
+<text x="10" y="18" fill="#ff5a5f">+</text><text x="282" y="18" fill="#3b82f6">−</text></svg><b id="wtext">NO SIGNAL</b></div>
+<div class="card" id="panel" hidden><small id="pmsg"></small><div class="row"><input id="coord" placeholder="latitude, longitude" style="flex:1;min-width:0;padding:10px;background:#0f131a;color:#e8edf3;border:1px solid #2d3848;border-radius:10px;font:inherit"></div><div class="row"><button id="mine">My location</button><button id="save">Save</button><button id="gps">Sensor GPS</button></div></div>
+<div id="map"></div>
+<div class="row" style="justify-content:flex-end"><div id="menu" hidden><button id="layer">Satellite</button><button id="centre">Centre</button><button id="wbtn">Wires</button><button id="set">Position</button></div><button id="gear" aria-label="Settings">⚙</button></div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const SVC='6e400001-b5a3-f393-e0a9-e50e24dcca9e',CHR='6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+let connected=false,touching=false,start=0,last=0,until=0,lastSeq=null,alarms=0,lastTime='',pos=null,fix=null,sats=null,buf='',audio,beeped=0,fixed=null,wasCon=false,device;
+try{fixed=JSON.parse(localStorage.getItem('fixed'))}catch(e){}
+
+let map,marker,sat=false,layer,mstate;
+const OSM='https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+const SAT='https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
+if(window.L){map=L.map('map').setView([36.7538,3.0588],13);layer=L.tileLayer(OSM,{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);}
+
+function sound(){try{audio=audio||new AudioContext();audio.resume();}catch(e){}}
+function beep(){
+  navigator.vibrate&&navigator.vibrate([400,150,400,150,400]);
+  if(!audio)return;
+  for(let i=0;i<3;i++){const o=audio.createOscillator();o.type='square';o.frequency.value=1400;o.connect(audio.destination);o.start(audio.currentTime+i*.35);o.stop(audio.currentTime+i*.35+.25);}
+}
+function centre(){if(map&&pos)map.setView(pos,17);}
+
+function handle(line){
+  const p=line.trim().split(',').map(s=>s.trim()),k=p[0].toUpperCase(),n=p.slice(1).map(Number),now=Date.now();
+  const len={TRAP:3,CLEAR:3,HELD:4,POS:6,NOFIX:4}[k];
+  if(p.length!==len||p.slice(1).some(s=>s==='')||n.some(isNaN)||n[0]!==1)return;
+  if(k==='TRAP'){
+    if(n[1]===lastSeq)return;
+    lastSeq=n[1];touching=true;start=last=now;until=now+8000;alarms++;
+    lastTime=new Date().toLocaleTimeString();
+    if(fixed)pos=fixed;
+    beep();centre();
+  }else if(k==='HELD'){
+    if(!touching){touching=true;start=now-n[2]*1000;}
+    last=now;
+  }else if(k==='CLEAR')touching=false;
+  else if(k==='POS'){
+    if(Math.abs(n[2])>90||Math.abs(n[3])>180)return;
+    const first=!fix;fix=true;sats=n[4];
+    if(!fixed){pos=[n[2],n[3]];if(first)centre();}
+  }else{fix=false;sats=n[2];}
+}
+function onData(e){
+  buf+=new TextDecoder().decode(e.target.value);
+  const lines=buf.split('\n');buf=lines.pop();lines.forEach(handle);
+}
+async function link(){
+  $('bt').textContent='Connecting...';
+  const g=await device.gatt.connect();
+  const c=await(await g.getPrimaryService(SVC)).getCharacteristic(CHR);
+  await c.startNotifications();
+  c.addEventListener('characteristicvaluechanged',onData);
+  connected=wasCon=true;buf='';$('bt').textContent='Sensor01 connected';
+  navigator.wakeLock&&navigator.wakeLock.request('screen').catch(()=>{});
+}
+function lost(){
+  connected=false;$('bt').textContent='Disconnected, retrying...';
+  setTimeout(()=>link().catch(lost),3000);
+}
+$('con').onclick=async()=>{
+  sound();
+  if(!navigator.bluetooth){$('bt').textContent='Use Chrome on Android (HTTPS)';return;}
+  try{
+    device=await navigator.bluetooth.requestDevice({filters:[{name:'Sensor01'}],optionalServices:[SVC]});
+    device.addEventListener('gattserverdisconnected',lost);
+    await link();
+  }catch(e){$('bt').textContent=e.message.slice(0,50);}
+};
+$('gear').onclick=()=>{$('menu').hidden=!$('menu').hidden;};
+$('layer').onclick=()=>{if(!map)return;sat=!sat;layer.setUrl(sat?SAT:OSM);$('layer').textContent=sat?'Street':'Satellite';};
+$('centre').onclick=centre;
+$('wbtn').onclick=()=>{const w=$('wires');w.style.display=w.style.display==='block'?'none':'block';};
+function locate(){
+  $('pmsg').textContent='Finding your location...';
+  if(!navigator.geolocation){$('pmsg').textContent='Location not available. Type it instead.';return;}
+  navigator.geolocation.getCurrentPosition(
+    p=>{$('coord').value=p.coords.latitude.toFixed(6)+', '+p.coords.longitude.toFixed(6);$('pmsg').textContent=`Your location (±${Math.round(p.coords.accuracy)} m). Tap Save, or edit it.`;},
+    ()=>{$('pmsg').textContent='Could not get your location. Allow Location, or type it.';},
+    {enableHighAccuracy:true,timeout:15000,maximumAge:0});
+}
+function keep(v){
+  fixed=v;pos=v;fix=null;
+  try{localStorage.setItem('fixed',JSON.stringify(v))}catch(e){}
+  $('panel').hidden=true;centre();
+}
+$('set').onclick=()=>{$('panel').hidden=!$('panel').hidden;if(!$('panel').hidden){$('coord').value='';locate();}};
+$('mine').onclick=locate;
+$('gps').onclick=()=>keep(null);
+$('save').onclick=()=>{
+  const m=$('coord').value.match(/^\s*(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)\s*$/);
+  if(!m||Math.abs(m[1])>90||Math.abs(m[2])>180){$('pmsg').textContent='Invalid coordinates';return;}
+  keep([+m[1],+m[2]]);
+};
+
+function tick(){
+  const now=Date.now();
+  if(touching&&now-last>6000)touching=false;
+  const burn=touching||now<until;
+  if(burn&&now-beeped>3000){if(beeped)beep();beeped=now;}
+  if(!burn)beeped=0;
+  $('alert').className='card'+(burn?' burn':'');
+  $('title').textContent=burn?'🔥 WARNING':alarms?'Last warning':'All clear';
+  $('title').style.color=burn?'#ff9a9a':alarms?'#fbbf24':'#34d399';
+  $('sub').textContent=burn?`Sensor01 ${lastTime}, ${touching?'touching '+Math.floor((now-start)/1000)+' s':'contact ended'}`:alarms?'Sensor01 '+lastTime:'No trap has fired';
+  const t=pos?pos.map(v=>v.toFixed(6)).join(', '):'';
+  $('pos').textContent=t+(fixed?' (fixed test position)':'');
+  $('link').textContent=pos?'Open in Google Maps ↗':'';
+  if(pos)$('link').href='https://www.google.com/maps/search/?api=1&query='+pos.join(',');
+  $('on').textContent=(connected?1:0)+'/1';
+  $('al').textContent=alarms;
+  const on=connected&&touching;
+  $('red').setAttribute('transform',`translate(${on?15:0})`);
+  $('blue').setAttribute('transform',`translate(${on?-15:0})`);
+  $('wtext').textContent=!connected?'NO SIGNAL':on?'CONNECTED':'NOT CONNECTED';
+  if(map&&pos){
+    const st=burn?'burn':alarms?'#fbbf24':'#34d399';
+    if(!marker)marker=L.marker(pos).addTo(map);
+    marker.setLatLng(pos);
+    if(st!==mstate){mstate=st;marker.setIcon(L.divIcon({className:'',iconSize:burn?[44,48]:[24,24],html:burn?'<div class="fire">🔥</div>':`<div class="pin" style="background:${st}"></div>`}));}
+  }
+}
+setInterval(tick,500);tick();
+</script><script>if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');</script>
+</body></html>
